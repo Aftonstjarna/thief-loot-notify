@@ -7,11 +7,11 @@ Displays a brief stacked HUD notification right above the equipped weapon slot s
 ## Features
 
 - **Auto Equip aware:** Watches the live `auto_equip` setting in **Options → Game → Auto Equip** and shows pickup lines automatically whenever Auto Equip is turned off (with an option to show even when Auto Equip is on).
-- **Anchored above the equipped weapon:** Positions the notification feed directly above the bottom-left weapon box using the game's HUD layout metrics across resolutions and aspect ratios.
+- **Anchored above the equipped weapon (with screen position presets):** Defaults to sitting directly above the bottom-left weapon box using the game's HUD layout metrics across resolutions and aspect ratios, with options for Above Item, Above Lightgem, Top-Left, Top-Center, or Top-Right.
 - **Localized item & loot names:** Resolves object display names through the game's `objnames` string table (including Thief Gold and Fan Mission overrides) and shows loot values (`Gold`, `Gems`, `Goods`, or combined `Loot`), stack counts (`+5 Broadhead Arrow`), and keys/items.
 - **Stacked feed & consecutive merging:** Stacks recent pickups upward, merges consecutive identical stackable pickups (such as picking up multiple arrows), and automatically hides alongside the native HUD (`HideInterface` / `inv_enabled 0`).
 - **Save-safe & mission-wide:** Works across all base missions, *Thief Gold* missions, Fan Missions, and existing savegames without modifying mission files or triggering false alerts on mission start or save reload.
-- **Optional MCM settings:** Configure visibility, loot value display, line duration, max lines, preview mode, and pixel offsets under **Extras → Mod Config → Loot Notification**.
+- **Optional MCM settings:** Configure visibility, loot value display, line duration, max lines, screen position, preview mode, and pixel offsets under **Extras → Mod Config → Loot Notification**.
 
 ## Installation
 
@@ -52,14 +52,15 @@ folder:
 | `ln_show_value <0\|1>` | `1` | Append loot value in parentheses (for example, `+ Goblet (25 Gold)`). |
 | `ln_duration <int>` | `3000` | How long each notification line stays visible in milliseconds (clamped `500`–`10000`). |
 | `ln_max_lines <int>` | `4` | Maximum number of stacked pickup lines visible at once (clamped `1`–`8`). |
-| `ln_preview <0\|1>` | `0` | Always display sample lines above the weapon box to help tune alignment. |
-| `ln_offset_x <int>` | `0` | Horizontal pixel offset from the equipped weapon box (clamped `-200`–`200`). |
-| `ln_offset_y <int>` | `0` | Vertical pixel offset above the equipped weapon box (clamped `-200`–`200`; negative moves higher). |
+| `ln_position <0\|1\|2\|3\|4\|5>` | `0` | Screen anchor (`0`: Above Weapon, `1`: Above Item, `2`: Above Lightgem, `3`: Top-Left, `4`: Top-Center, `5`: Top-Right). |
+| `ln_preview <0\|1>` | `0` | Always display sample lines at the selected screen position to help tune alignment. |
+| `ln_offset_x <int>` | `0` | Horizontal pixel offset from the selected screen position (clamped `-200`–`200`). |
+| `ln_offset_y <int>` | `0` | Vertical pixel offset from the selected screen position (clamped `-200`–`200`; negative moves higher). |
 
 ## Changelog
 
 ### v1.0.0-beta.1
-- Initial beta release (implemented, pending human playtesting): added stacked HUD pickup notifications above the bottom-left equipped weapon slot when `auto_equip` is disabled, localized `objnames` resolution, loot value formatting, stack merging, save/reload suppression, and optional MCM settings (`ln_enabled`, `ln_always_show`, `ln_show_value`, `ln_duration`, `ln_max_lines`, `ln_preview`, `ln_offset_x`, `ln_offset_y`).
+- Initial beta release (implemented, pending human playtesting): added stacked HUD pickup notifications above the bottom-left equipped weapon slot when `auto_equip` is disabled, localized `objnames` resolution, loot value formatting, stack merging, save/reload suppression, screen position presets, and optional MCM settings (`ln_enabled`, `ln_always_show`, `ln_show_value`, `ln_duration`, `ln_max_lines`, `ln_position`, `ln_preview`, `ln_offset_x`, `ln_offset_y`).
 
 ## AI Notice
 

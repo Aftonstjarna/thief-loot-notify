@@ -549,7 +549,7 @@ class LootNotifyPlayer extends SqRootScript {
 }
 
 class LootNotifyOverlay extends IDarkOverlayHandler {
-	function ComputeWeaponRect() {
+	function ComputeHudMetrics() {
 		local wRef = int_ref();
 		local hRef = int_ref();
 		Engine.GetCanvasSize(wRef, hRef);
@@ -576,23 +576,27 @@ class LootNotifyOverlay extends IDarkOverlayHandler {
 			marginX += (W - effW) / 2;
 		}
 
-		local slotW;
 		local slotH;
 		if (W > H) {
-			slotW = (((4 * H) / 3) * objWidth) / 100;
 			slotH = (H * objHeight) / 100;
 		} else {
-			slotW = (W * objWidth) / 100;
 			slotH = (((3 * W) / 4) * objHeight) / 100;
 		}
 
+		local topY = (2 * H) / 100;
+		if (topY < 12) {
+			topY = 12;
+		}
+
 		return {
-			x = marginX,
-			y = statusTop - slotH,
-			w = slotW,
-			h = slotH,
 			cw = W,
-			ch = H
+			ch = H,
+			marginX = marginX,
+			rightX = W - marginX,
+			centerX = W / 2,
+			statusTop = statusTop,
+			slotTop = statusTop - slotH,
+			topY = topY
 		};
 	}
 
@@ -674,8 +678,8 @@ class LootNotifyOverlay extends IDarkOverlayHandler {
 				return;
 			}
 
-			local rect = ComputeWeaponRect();
-			if (rect == null) {
+			local hud = ComputeHudMetrics();
+			if (hud == null) {
 				return;
 			}
 
@@ -688,24 +692,64 @@ class LootNotifyOverlay extends IDarkOverlayHandler {
 			}
 			local lineStep = fontH + 4;
 
+			local pos = LN_ClampInt(LN_GetConfigInt("ln_position", 0), 0, 5);
 			local offX = LN_ClampInt(LN_GetConfigInt("ln_offset_x", 0), -200, 200);
 			local offY = LN_ClampInt(LN_GetConfigInt("ln_offset_y", 0), -200, 200);
-			local baseY = rect.y - 6 + offY;
-			if (baseY > rect.ch - 4) {
-				baseY = rect.ch - 4;
+
+			local isTop = (pos >= 3);
+			local hAlign = "left";
+			if (pos == 1 || pos == 5) {
+				hAlign = "right";
+			} else if (pos == 2 || pos == 4) {
+				hAlign = "center";
+			}
+
+			local baseY;
+			if (pos == 0 || pos == 1) {
+				baseY = hud.slotTop - 6 + offY;
+			} else if (pos == 2) {
+				baseY = hud.statusTop - 10 + offY;
+			} else {
+				baseY = hud.topY + offY;
+			}
+
+			if (!isTop) {
+				if (baseY > hud.ch - 4) {
+					baseY = hud.ch - 4;
+				}
+			} else {
+				if (baseY < 4) {
+					baseY = 4;
+				}
 			}
 
 			local count = displayEntries.len();
 			for (local i = count - 1; i >= 0; i--) {
 				local entry = displayEntries[i];
-				local idxFromBottom = (count - 1) - i;
-				local lineY = baseY - fontH - (idxFromBottom * lineStep);
-				if (lineY < 4) {
-					break;
+				local idxFromAnchor = (count - 1) - i;
+				local lineY;
+				if (!isTop) {
+					lineY = baseY - fontH - (idxFromAnchor * lineStep);
+					if (lineY < 4) {
+						break;
+					}
+				} else {
+					lineY = baseY + (idxFromAnchor * lineStep);
+					if (lineY + fontH > hud.ch - 4) {
+						break;
+					}
 				}
 				local sz = MeasureLineSize(entry.text, wRef, hRef);
-				local maxX = (rect.cw - sz.w - 4 > 4) ? (rect.cw - sz.w - 4) : 4;
-				local drawX = LN_ClampInt(rect.x + offX, 4, maxX);
+				local rawX;
+				if (hAlign == "right") {
+					rawX = hud.rightX - sz.w + offX;
+				} else if (hAlign == "center") {
+					rawX = hud.centerX - (sz.w / 2) + offX;
+				} else {
+					rawX = hud.marginX + offX;
+				}
+				local maxX = (hud.cw - sz.w - 4 > 4) ? (hud.cw - sz.w - 4) : 4;
+				local drawX = LN_ClampInt(rawX, 4, maxX);
 				DrawShadowedLine(entry.text, drawX, lineY, entry.kind);
 			}
 		} catch (e) {

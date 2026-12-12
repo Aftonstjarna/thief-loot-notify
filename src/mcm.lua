@@ -50,11 +50,26 @@ if mcm_registry and mcm_registry.register then
 
             { type = "header", label = "Placement & Preview (cam_user.cfg)" },
             {
+                type = "enum",
+                var = "ln_position",
+                label = "Screen Position",
+                default = 0,
+                options = {
+                    { 0, "Above Weapon" },
+                    { 1, "Above Item" },
+                    { 2, "Above Lightgem" },
+                    { 3, "Top-Left" },
+                    { 4, "Top-Center" },
+                    { 5, "Top-Right" }
+                },
+                desc = "Where on the screen pickup notifications appear."
+            },
+            {
                 type = "bool",
                 var = "ln_preview",
                 label = "Always Show (Preview)",
                 default = 0,
-                desc = "Show sample lines above the equipped weapon slot so you can tune alignment."
+                desc = "Show sample lines at the selected screen position so you can tune alignment."
             },
             {
                 type = "int",
@@ -65,7 +80,7 @@ if mcm_registry and mcm_registry.register then
                 max = 200,
                 step = 1,
                 suffix = " px",
-                desc = "Horizontal pixel offset from the equipped weapon box."
+                desc = "Horizontal pixel offset from the selected screen position."
             },
             {
                 type = "int",
@@ -76,7 +91,7 @@ if mcm_registry and mcm_registry.register then
                 max = 200,
                 step = 1,
                 suffix = " px",
-                desc = "Vertical pixel offset above the equipped weapon box (negative moves higher)."
+                desc = "Vertical pixel offset from the selected screen position (negative moves higher)."
             }
         }
     })
