@@ -1,0 +1,719 @@
+// Loot Notification (ae_ln.kpf)
+// Displays a stacked HUD notification above the equipped weapon showing what was
+// looted or picked up whenever Auto Equip (auto_equip) is disabled.
+
+if ("g_LootNotifyOverlay" in getroottable() && g_LootNotifyOverlay != null) {
+	try {
+		DarkOverlay.RemoveHandler(g_LootNotifyOverlay);
+	} catch (e) {
+	}
+	g_LootNotifyOverlay = null;
+}
+
+g_LootNotifyState <- {
+	initialized = false,
+	lastPlayer = 0,
+	lastSimTime = -1,
+	suppressUntil = 0,
+	inv = {},
+	lastTotalLoot = 0,
+	lastLootNotifyTime = -10000,
+	lastHighlight = {
+		obj = 0,
+		name = "",
+		gold = 0,
+		gems = 0,
+		art = 0,
+		special = 0,
+		time = -10000
+	},
+	entries = []
+};
+
+function LN_ClampInt(val, minVal, maxVal) {
+	if (val < minVal) {
+		return minVal;
+	}
+	if (val > maxVal) {
+		return maxVal;
+	}
+	return val;
+}
+
+function LN_GetConfigInt(name, defaultVal) {
+	try {
+		if (Engine.ConfigIsDefined(name)) {
+			local v = int_ref();
+			if (Engine.ConfigGetInt(name, v)) {
+				return v.tointeger();
+			}
+		}
+	} catch (e) {
+	}
+	return defaultVal;
+}
+
+function LN_GetConfigFloat(name, defaultVal) {
+	try {
+		if (Engine.ConfigIsDefined(name)) {
+			local v = float_ref();
+			if (Engine.ConfigGetFloat(name, v)) {
+				return v.tofloat();
+			}
+		}
+	} catch (e) {
+	}
+	return defaultVal;
+}
+
+function LN_GetQuestInt(name) {
+	try {
+		if (Quest.Exists(name)) {
+			return Quest.Get(name).tointeger();
+		}
+	} catch (e) {
+	}
+	return 0;
+}
+
+function LN_IsAutoEquipDisabled() {
+	try {
+		return Engine.BindingGetFloat("auto_equip") < 0.5;
+	} catch (e) {
+	}
+	return false;
+}
+
+function LN_ShouldNotify(simTime) {
+	if (LN_GetConfigInt("ln_enabled", 1) == 0) {
+		return false;
+	}
+	if (simTime < g_LootNotifyState.suppressUntil) {
+		return false;
+	}
+	if (LN_GetConfigInt("ln_always_show", 0) != 0) {
+		return true;
+	}
+	return LN_IsAutoEquipDisabled();
+}
+
+function LN_TrimString(raw) {
+	if (raw == null || raw == "") {
+		return "";
+	}
+	local s = raw.tostring();
+	local start = 0;
+	local end = s.len();
+	while (start < end && (s[start] == ' ' || s[start] == '\t' || s[start] == '\r' || s[start] == '\n')) {
+		start += 1;
+	}
+	while (end > start && (s[end - 1] == ' ' || s[end - 1] == '\t' || s[end - 1] == '\r' || s[end - 1] == '\n')) {
+		end -= 1;
+	}
+	return s.slice(start, end);
+}
+
+function LN_CleanObjName(raw) {
+	local s = LN_TrimString(raw);
+	if (s == "") {
+		return "";
+	}
+	local out = "";
+	local prevSpace = false;
+	local prevLower = false;
+	for (local i = 0; i < s.len(); i++) {
+		local c = s[i];
+		if (c == '_' || c == '\t' || c == '\r' || c == '\n' || c == ' ') {
+			if (!prevSpace && out.len() > 0) {
+				out += " ";
+				prevSpace = true;
+			}
+			prevLower = false;
+			continue;
+		}
+		local isUpper = (c >= 'A' && c <= 'Z');
+		local isLower = (c >= 'a' && c <= 'z');
+		if (isUpper && prevLower && !prevSpace && out.len() > 0) {
+			out += " ";
+		}
+		out += s.slice(i, i + 1);
+		prevSpace = false;
+		prevLower = isLower;
+	}
+	return LN_TrimString(out);
+}
+
+function LN_ResolveObjName(obj) {
+	if (obj <= 0 || !Object.Exists(obj)) {
+		return "";
+	}
+	try {
+		local objStr = Data.GetObjString(obj, "objnames");
+		if (typeof objStr == "string") {
+			local cleaned = LN_TrimString(objStr);
+			if (cleaned != "") {
+				return cleaned;
+			}
+		}
+	} catch (e) {
+	}
+	try {
+		local objName = Object.GetName(obj);
+		if (typeof objName == "string") {
+			local cleaned = LN_CleanObjName(objName);
+			if (cleaned != "") {
+				return cleaned;
+			}
+		}
+	} catch (e) {
+	}
+	try {
+		local arch = Object.Archetype(obj);
+		if (arch != 0) {
+			local archName = Object.GetName(arch);
+			if (typeof archName == "string") {
+				local cleaned = LN_CleanObjName(archName);
+				if (cleaned != "") {
+					return cleaned;
+				}
+			}
+		}
+	} catch (e) {
+	}
+	return "";
+}
+
+function LN_GetLootFieldInt(obj, field) {
+	try {
+		local val = Property.Get(obj, "Loot", field);
+		if (val != null) {
+			return val.tointeger();
+		}
+	} catch (e) {
+	}
+	return 0;
+}
+
+function LN_GetLootInfo(obj) {
+	if (obj <= 0 || !Object.Exists(obj) || !Property.Possessed(obj, "Loot")) {
+		return { gold = 0, gems = 0, art = 0, special = 0, total = 0, isLoot = false };
+	}
+	local gold = LN_GetLootFieldInt(obj, "Gold");
+	local gems = LN_GetLootFieldInt(obj, "Gems");
+	local art = LN_GetLootFieldInt(obj, "Art");
+	local special = LN_GetLootFieldInt(obj, "Special");
+	local total = gold + gems + art;
+	return {
+		gold = gold,
+		gems = gems,
+		art = art,
+		special = special,
+		total = total,
+		isLoot = (total > 0 || special != 0)
+	};
+}
+
+function LN_GetInvType(obj) {
+	if (obj <= 0 || !Object.Exists(obj)) {
+		return -1;
+	}
+	try {
+		if (Property.Possessed(obj, "InvType")) {
+			local v = Property.Get(obj, "InvType");
+			if (v != null) {
+				return v.tointeger();
+			}
+		}
+	} catch (e) {
+	}
+	return -1;
+}
+
+function LN_GetStackInfo(obj) {
+	if (obj <= 0 || !Object.Exists(obj)) {
+		return { count = 1, hasStack = false };
+	}
+	try {
+		if (Property.Possessed(obj, "StackCount")) {
+			local v = Property.Get(obj, "StackCount");
+			if (v != null) {
+				return { count = v.tointeger(), hasStack = true };
+			}
+		}
+	} catch (e) {
+	}
+	return { count = 1, hasStack = false };
+}
+
+function LN_FormatLootValue(gold, gems, art) {
+	local parts = 0;
+	if (gold > 0) parts += 1;
+	if (gems > 0) parts += 1;
+	if (art > 0) parts += 1;
+	if (parts == 1) {
+		if (gold > 0) return gold + " Gold";
+		if (gems > 0) return gems + " Gems";
+		if (art > 0) return art + " Goods";
+	}
+	return (gold + gems + art) + " Loot";
+}
+
+function LN_PushEntry(text, kind, mergeKey, baseName, count, simTime) {
+	local st = g_LootNotifyState;
+	local dur = LN_ClampInt(LN_GetConfigInt("ln_duration", 3000), 500, 10000);
+	local maxLines = LN_ClampInt(LN_GetConfigInt("ln_max_lines", 4), 1, 8);
+
+	if (mergeKey != "" && st.entries.len() > 0) {
+		local last = st.entries[st.entries.len() - 1];
+		if (last.mergeKey == mergeKey && last.expiresAt > simTime) {
+			last.count += count;
+			last.text = "+" + last.count + " " + baseName;
+			last.expiresAt = simTime + dur;
+			return;
+		}
+	}
+
+	st.entries.append({
+		text = text,
+		kind = kind,
+		mergeKey = mergeKey,
+		baseName = baseName,
+		count = count,
+		expiresAt = simTime + dur
+	});
+
+	while (st.entries.len() > maxLines) {
+		st.entries.remove(0);
+	}
+}
+
+function LN_NotifyLoot(name, dGold, dGems, dArt, simTime, unknownTypeTotal = 0) {
+	local showVal = LN_GetConfigInt("ln_show_value", 1) != 0;
+	local total = (unknownTypeTotal > 0) ? unknownTypeTotal : (dGold + dGems + dArt);
+	local valStr = "";
+	if (showVal && total > 0) {
+		valStr = (unknownTypeTotal > 0) ? (unknownTypeTotal + " Loot") : LN_FormatLootValue(dGold, dGems, dArt);
+	}
+
+	local cleanName = LN_TrimString(name);
+	local isGeneric = (cleanName == "" || cleanName.tolower() == "loot");
+	local text;
+	if (isGeneric) {
+		text = (valStr != "") ? ("+" + valStr) : "+ Loot";
+	} else {
+		text = (valStr != "") ? ("+ " + cleanName + " (" + valStr + ")") : ("+ " + cleanName);
+	}
+
+	g_LootNotifyState.lastLootNotifyTime = simTime;
+	LN_PushEntry(text, "loot", "", cleanName, 1, simTime);
+}
+
+function LN_NotifyItem(obj, name, deltaCount, hasStack, invType, simTime) {
+	local cleanName = LN_TrimString(name);
+	if (cleanName == "") {
+		cleanName = "Item";
+	}
+	local kind = (invType == 2) ? "weapon" : "item";
+	if (hasStack || deltaCount > 1) {
+		local cnt = (deltaCount > 0) ? deltaCount : 1;
+		LN_PushEntry("+" + cnt + " " + cleanName, kind, "item:" + obj, cleanName, cnt, simTime);
+	} else {
+		LN_PushEntry("+ " + cleanName, kind, "", cleanName, 1, simTime);
+	}
+}
+
+function LN_MatchHighlightLoot(dGold, dGems, dArt, simTime) {
+	local hl = g_LootNotifyState.lastHighlight;
+	if (hl.obj <= 0 || simTime - hl.time > 800) {
+		return "";
+	}
+	local hlTotal = hl.gold + hl.gems + hl.art;
+	local dTotal = dGold + dGems + dArt;
+	local matched = false;
+	if (dGold == hl.gold && dGems == hl.gems && dArt == hl.art && (dTotal > 0 || hl.special != 0)) {
+		matched = true;
+	} else if (dTotal > 0 && hlTotal == dTotal) {
+		matched = true;
+	}
+	if (matched) {
+		local matchedName = hl.name;
+		hl.obj = 0;
+		return matchedName;
+	}
+	return "";
+}
+
+function LN_SnapshotInventory(player, simTime) {
+	local st = g_LootNotifyState;
+	st.inv = {};
+	try {
+		foreach (l in Link.GetAll("Contains", player, 0)) {
+			local dest = sLink(l).dest;
+			if (dest <= 0 || !Object.Exists(dest)) {
+				continue;
+			}
+			local loot = LN_GetLootInfo(dest);
+			local stack = LN_GetStackInfo(dest);
+			local invType = LN_GetInvType(dest);
+			local name = LN_ResolveObjName(dest);
+			st.inv[dest] <- {
+				gold = loot.gold,
+				gems = loot.gems,
+				art = loot.art,
+				special = loot.special,
+				total = loot.total,
+				isLoot = loot.isLoot,
+				count = stack.count,
+				hasStack = stack.hasStack,
+				invType = invType,
+				name = name
+			};
+		}
+	} catch (e) {
+		print("[LootNotify] Snapshot error: " + e);
+	}
+	st.lastTotalLoot = LN_GetQuestInt("TOTAL_LOOT");
+	st.entries = [];
+	st.lastLootNotifyTime = -10000;
+	st.lastHighlight.obj = 0;
+}
+
+function LN_HandleObjAddedOrUpdated(obj, isCombine, simTime) {
+	if (obj <= 0 || !Object.Exists(obj)) {
+		return;
+	}
+	local st = g_LootNotifyState;
+	local loot = LN_GetLootInfo(obj);
+	local stack = LN_GetStackInfo(obj);
+	local invType = LN_GetInvType(obj);
+	local name = LN_ResolveObjName(obj);
+	local prev = (obj in st.inv) ? st.inv[obj] : null;
+
+	st.inv[obj] <- {
+		gold = loot.gold,
+		gems = loot.gems,
+		art = loot.art,
+		special = loot.special,
+		total = loot.total,
+		isLoot = loot.isLoot,
+		count = stack.count,
+		hasStack = stack.hasStack,
+		invType = invType,
+		name = name
+	};
+
+	if (!LN_ShouldNotify(simTime)) {
+		return;
+	}
+
+	if (loot.isLoot) {
+		local dGold = (prev != null) ? (loot.gold - prev.gold) : loot.gold;
+		local dGems = (prev != null) ? (loot.gems - prev.gems) : loot.gems;
+		local dArt = (prev != null) ? (loot.art - prev.art) : loot.art;
+		if (dGold > 0 || dGems > 0 || dArt > 0) {
+			local dispName = name;
+			if (prev != null || isCombine) {
+				local hlName = LN_MatchHighlightLoot(dGold, dGems, dArt, simTime);
+				if (hlName != "") {
+					dispName = hlName;
+				}
+			}
+			LN_NotifyLoot(dispName, dGold, dGems, dArt, simTime);
+		} else if (prev == null && loot.special != 0) {
+			LN_NotifyLoot(name, 0, 0, 0, simTime);
+		}
+		return;
+	}
+
+	// Skip Junk (InvType == 0), such as carried bodies or crates, which always auto-equip.
+	if (invType == 0) {
+		return;
+	}
+
+	local deltaCount = (prev != null) ? (stack.count - prev.count) : stack.count;
+	if (prev == null) {
+		LN_NotifyItem(obj, name, stack.hasStack ? stack.count : 1, stack.hasStack, invType, simTime);
+	} else if (deltaCount > 0) {
+		LN_NotifyItem(obj, name, deltaCount, true, invType, simTime);
+	}
+}
+
+function LN_SyncInventory(player, simTime) {
+	local st = g_LootNotifyState;
+
+	try {
+		local hlObj = DarkUI.GetHighlightObj();
+		if (typeof hlObj == "integer" && hlObj > 0 && Object.Exists(hlObj)) {
+			if (hlObj != st.lastHighlight.obj) {
+				local hlLoot = LN_GetLootInfo(hlObj);
+				st.lastHighlight.obj = hlObj;
+				st.lastHighlight.name = LN_ResolveObjName(hlObj);
+				st.lastHighlight.gold = hlLoot.gold;
+				st.lastHighlight.gems = hlLoot.gems;
+				st.lastHighlight.art = hlLoot.art;
+				st.lastHighlight.special = hlLoot.special;
+			}
+			st.lastHighlight.time = simTime;
+		}
+	} catch (e) {
+	}
+
+	local seen = {};
+	try {
+		foreach (l in Link.GetAll("Contains", player, 0)) {
+			local dest = sLink(l).dest;
+			if (dest <= 0 || !Object.Exists(dest)) {
+				continue;
+			}
+			seen[dest] <- true;
+
+			if (!(dest in st.inv)) {
+				LN_HandleObjAddedOrUpdated(dest, false, simTime);
+			} else {
+				local prev = st.inv[dest];
+				local loot = LN_GetLootInfo(dest);
+				local stack = LN_GetStackInfo(dest);
+				if (loot.gold > prev.gold || loot.gems > prev.gems || loot.art > prev.art || stack.count > prev.count) {
+					LN_HandleObjAddedOrUpdated(dest, true, simTime);
+				} else if (loot.gold != prev.gold || loot.gems != prev.gems || loot.art != prev.art || stack.count != prev.count) {
+					prev.gold = loot.gold;
+					prev.gems = loot.gems;
+					prev.art = loot.art;
+					prev.special = loot.special;
+					prev.total = loot.total;
+					prev.isLoot = loot.isLoot;
+					prev.count = stack.count;
+					prev.hasStack = stack.hasStack;
+				}
+			}
+		}
+	} catch (e) {
+		print("[LootNotify] Sync error: " + e);
+	}
+
+	local toRemove = [];
+	foreach (objId, _ in st.inv) {
+		if (!(objId in seen)) {
+			toRemove.append(objId);
+		}
+	}
+	foreach (objId in toRemove) {
+		delete st.inv[objId];
+	}
+
+	local curTotalLoot = LN_GetQuestInt("TOTAL_LOOT");
+	local dTotal = curTotalLoot - st.lastTotalLoot;
+	st.lastTotalLoot = curTotalLoot;
+	if (dTotal > 0 && LN_ShouldNotify(simTime) && (simTime - st.lastLootNotifyTime > 150)) {
+		local hl = st.lastHighlight;
+		if (hl.obj > 0 && simTime - hl.time <= 800 && (hl.gold + hl.gems + hl.art) == dTotal) {
+			local hlName = hl.name;
+			local hlGold = hl.gold;
+			local hlGems = hl.gems;
+			local hlArt = hl.art;
+			hl.obj = 0;
+			LN_NotifyLoot(hlName, hlGold, hlGems, hlArt, simTime);
+		} else {
+			LN_NotifyLoot("Loot", 0, 0, 0, simTime, dTotal);
+		}
+	}
+}
+
+class LootNotifyPlayer extends SqRootScript {
+	function OnContainer() {
+		if (self != Object.Named("Player") || !g_LootNotifyState.initialized) {
+			return;
+		}
+		local ev = -1;
+		local containee = 0;
+		try {
+			ev = message().event;
+			containee = message().containee;
+		} catch (e) {
+			return;
+		}
+		if (containee <= 0) {
+			return;
+		}
+		local simTime = Engine.SimTime();
+		if (ev == 2) {
+			LN_HandleObjAddedOrUpdated(containee, false, simTime);
+		} else if (ev == 4) {
+			LN_HandleObjAddedOrUpdated(containee, true, simTime);
+		} else if (ev == 3) {
+			if (containee in g_LootNotifyState.inv) {
+				delete g_LootNotifyState.inv[containee];
+			}
+		}
+	}
+}
+
+class LootNotifyOverlay extends IDarkOverlayHandler {
+	function ComputeWeaponRect() {
+		local wRef = int_ref();
+		local hRef = int_ref();
+		Engine.GetCanvasSize(wRef, hRef);
+		local W = wRef.tointeger();
+		local H = hRef.tointeger();
+		if (W <= 0 || H <= 0) {
+			return null;
+		}
+
+		local statusMargin = LN_GetConfigFloat("inv_status_margin", -0.008);
+		local statusHeight = LN_GetConfigFloat("inv_status_height", 0.06);
+		local objWidth = LN_GetConfigInt("inv_obj_width", 21);
+		local objHeight = LN_GetConfigInt("inv_obj_height", 21);
+
+		local statusBottom = ((1.0 - statusMargin) * H).tointeger();
+		if (statusBottom > H - 1) {
+			statusBottom = H - 1;
+		}
+		local statusTop = statusBottom - (H * statusHeight).tointeger();
+
+		local marginX = (2 * W) / 100;
+		local effW = (H * 1.77777779).tointeger();
+		if (W > effW) {
+			marginX += (W - effW) / 2;
+		}
+
+		local slotW;
+		local slotH;
+		if (W > H) {
+			slotW = (((4 * H) / 3) * objWidth) / 100;
+			slotH = (H * objHeight) / 100;
+		} else {
+			slotW = (W * objWidth) / 100;
+			slotH = (((3 * W) / 4) * objHeight) / 100;
+		}
+
+		return {
+			x = marginX,
+			y = statusTop - slotH,
+			w = slotW,
+			h = slotH,
+			cw = W,
+			ch = H
+		};
+	}
+
+	function MeasureLineSize(text, wRef, hRef) {
+		DarkOverlay.GetStringSize(text, wRef, hRef);
+		return {
+			w = wRef.tointeger(),
+			h = hRef.tointeger()
+		};
+	}
+
+	function DrawShadowedLine(text, x, y, kind) {
+		DarkOverlay.SetTextColor(0, 0, 0);
+		DarkOverlay.DrawString(text, x + 1, y + 1);
+		if (kind == "loot") {
+			DarkOverlay.SetTextColor(239, 210, 110);
+		} else if (kind == "weapon") {
+			DarkOverlay.SetTextColor(251, 251, 254);
+		} else {
+			DarkOverlay.SetTextColor(228, 224, 198);
+		}
+		DarkOverlay.DrawString(text, x, y);
+	}
+
+	function DrawHUD() {
+		try {
+			local player = Object.Named("Player");
+			if (!player || !Object.Exists(player)) {
+				return;
+			}
+
+			local st = g_LootNotifyState;
+			local simTime = Engine.SimTime();
+			local reloaded = (
+				!st.initialized ||
+				player != st.lastPlayer ||
+				simTime < st.lastSimTime ||
+				(st.lastSimTime >= 0 && simTime - st.lastSimTime > 5000)
+			);
+			st.lastPlayer = player;
+			st.lastSimTime = simTime;
+
+			if (reloaded) {
+				st.initialized = true;
+				LN_SnapshotInventory(player, simTime);
+				st.suppressUntil = (simTime < 1000) ? 1000 : (simTime + 250);
+				return;
+			}
+
+			LN_SyncInventory(player, simTime);
+
+			local active = [];
+			foreach (entry in st.entries) {
+				if (entry.expiresAt > simTime) {
+					active.append(entry);
+				}
+			}
+			st.entries = active;
+
+			if (LN_GetConfigInt("ln_enabled", 1) == 0) {
+				return;
+			}
+			local hudHidden = (
+				(Engine.ConfigIsDefined("inv_enabled") && LN_GetConfigInt("inv_enabled", 1) == 0) ||
+				(LN_GetQuestInt("HideInterface") != 0)
+			);
+			if (hudHidden) {
+				return;
+			}
+
+			local displayEntries = st.entries;
+			if (displayEntries.len() == 0 && LN_GetConfigInt("ln_preview", 0) != 0) {
+				displayEntries = [
+					{ text = "+ Goblet (25 Gold)", kind = "loot" },
+					{ text = "+5 Broadhead Arrow", kind = "weapon" }
+				];
+			}
+			if (displayEntries.len() == 0) {
+				return;
+			}
+
+			local rect = ComputeWeaponRect();
+			if (rect == null) {
+				return;
+			}
+
+			local wRef = int_ref();
+			local hRef = int_ref();
+			DarkOverlay.GetStringSize("Ag09:", wRef, hRef);
+			local fontH = hRef.tointeger();
+			if (fontH < 12) {
+				fontH = 14;
+			}
+			local lineStep = fontH + 4;
+
+			local offX = LN_ClampInt(LN_GetConfigInt("ln_offset_x", 0), -200, 200);
+			local offY = LN_ClampInt(LN_GetConfigInt("ln_offset_y", 0), -200, 200);
+			local baseY = rect.y - 6 + offY;
+			if (baseY > rect.ch - 4) {
+				baseY = rect.ch - 4;
+			}
+
+			local count = displayEntries.len();
+			for (local i = count - 1; i >= 0; i--) {
+				local entry = displayEntries[i];
+				local idxFromBottom = (count - 1) - i;
+				local lineY = baseY - fontH - (idxFromBottom * lineStep);
+				if (lineY < 4) {
+					break;
+				}
+				local sz = MeasureLineSize(entry.text, wRef, hRef);
+				local maxX = (rect.cw - sz.w - 4 > 4) ? (rect.cw - sz.w - 4) : 4;
+				local drawX = LN_ClampInt(rect.x + offX, 4, maxX);
+				DrawShadowedLine(entry.text, drawX, lineY, entry.kind);
+			}
+		} catch (e) {
+			print("[LootNotify] Error in DrawHUD: " + e);
+		}
+	}
+}
+
+g_LootNotifyOverlay <- LootNotifyOverlay();
+DarkOverlay.AddHandler(g_LootNotifyOverlay);
+print("[LootNotify] Loot Notification v1.0.0-beta.1 registered.");

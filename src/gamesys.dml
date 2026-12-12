@@ -1,0 +1,12 @@
+DML1
+
+CreateArch "MetaProperty" "M-LootNotify"
+{
+	+ObjProp "Scripts"
+	{
+		"Script 0" "LootNotifyPlayer"
+		"Don't Inherit" FALSE
+	}
+}
+
++MetaProp "Avatar" "M-LootNotify"

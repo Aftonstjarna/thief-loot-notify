@@ -1,0 +1,6 @@
+{
+  "title": "Loot Notification",
+  "author": "Aftonstjarna",
+  "version": "1.0.0-beta.1",
+  "description": "Displays a brief HUD notification above the equipped weapon showing what was looted whenever Auto Equip is disabled. Includes optional MCM settings."
+}
