@@ -60,16 +60,17 @@ if mcm_registry and mcm_registry.register then
                     { 2, "Above Lightgem" },
                     { 3, "Top-Left" },
                     { 4, "Top-Center" },
-                    { 5, "Top-Right" }
+                    { 5, "Top-Right" },
+                    { 6, "Split by Slot" }
                 },
-                desc = "Where on the screen pickup notifications appear."
+                desc = "Where on the screen pickup notifications appear. Split by Slot shows weapons on the left and loot/tools on the right."
             },
             {
                 type = "bool",
                 var = "ln_preview",
                 label = "Always Show (Preview)",
                 default = 0,
-                desc = "Show sample lines at the selected screen position so you can tune alignment."
+                desc = "Show sample lines at the selected screen position (both left and right in Split by Slot) so you can tune alignment."
             },
             {
                 type = "int",

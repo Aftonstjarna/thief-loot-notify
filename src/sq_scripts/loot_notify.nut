@@ -262,13 +262,26 @@ function LN_PushEntry(text, kind, mergeKey, baseName, count, simTime) {
 	local st = g_LootNotifyState;
 	local dur = LN_ClampInt(LN_GetConfigInt("ln_duration", 3000), 500, 10000);
 	local maxLines = LN_ClampInt(LN_GetConfigInt("ln_max_lines", 4), 1, 8);
+	local isSplit = (LN_ClampInt(LN_GetConfigInt("ln_position", 0), 0, 6) == 6);
 
 	if (mergeKey != "" && st.entries.len() > 0) {
-		local last = st.entries[st.entries.len() - 1];
-		if (last.mergeKey == mergeKey && last.expiresAt > simTime) {
-			last.count += count;
-			last.text = "+" + last.count + " " + baseName;
-			last.expiresAt = simTime + dur;
+		local targetEntry = null;
+		if (isSplit) {
+			local wantWeapon = (kind == "weapon");
+			for (local i = st.entries.len() - 1; i >= 0; i--) {
+				local e = st.entries[i];
+				if ((e.kind == "weapon") == wantWeapon) {
+					targetEntry = e;
+					break;
+				}
+			}
+		} else {
+			targetEntry = st.entries[st.entries.len() - 1];
+		}
+		if (targetEntry != null && targetEntry.mergeKey == mergeKey && targetEntry.expiresAt > simTime) {
+			targetEntry.count += count;
+			targetEntry.text = "+" + targetEntry.count + " " + baseName;
+			targetEntry.expiresAt = simTime + dur;
 			return;
 		}
 	}
@@ -282,7 +295,8 @@ function LN_PushEntry(text, kind, mergeKey, baseName, count, simTime) {
 		expiresAt = simTime + dur
 	});
 
-	while (st.entries.len() > maxLines) {
+	local maxKeep = isSplit ? (maxLines * 2) : maxLines;
+	while (st.entries.len() > maxKeep) {
 		st.entries.remove(0);
 	}
 }
@@ -561,7 +575,6 @@ class LootNotifyOverlay extends IDarkOverlayHandler {
 
 		local statusMargin = LN_GetConfigFloat("inv_status_margin", -0.008);
 		local statusHeight = LN_GetConfigFloat("inv_status_height", 0.06);
-		local objWidth = LN_GetConfigInt("inv_obj_width", 21);
 		local objHeight = LN_GetConfigInt("inv_obj_height", 21);
 
 		local statusBottom = ((1.0 - statusMargin) * H).tointeger();
@@ -621,6 +634,77 @@ class LootNotifyOverlay extends IDarkOverlayHandler {
 		DarkOverlay.DrawString(text, x, y);
 	}
 
+	function SliceTail(arr, maxCount) {
+		local total = arr.len();
+		if (total <= maxCount) {
+			return arr;
+		}
+		local out = [];
+		for (local i = total - maxCount; i < total; i++) {
+			out.append(arr[i]);
+		}
+		return out;
+	}
+
+	function DrawEntryStack(entries, hud, mode, fontH, lineStep, offX, offY, wRef, hRef) {
+		local isTop = (mode >= 3);
+		local hAlign = "left";
+		if (mode == 1 || mode == 5) {
+			hAlign = "right";
+		} else if (mode == 2 || mode == 4) {
+			hAlign = "center";
+		}
+
+		local baseY;
+		if (mode == 0 || mode == 1) {
+			baseY = hud.slotTop - 6 + offY;
+		} else if (mode == 2) {
+			baseY = hud.statusTop - 10 + offY;
+		} else {
+			baseY = hud.topY + offY;
+		}
+
+		if (!isTop) {
+			if (baseY > hud.ch - 4) {
+				baseY = hud.ch - 4;
+			}
+		} else {
+			if (baseY < 4) {
+				baseY = 4;
+			}
+		}
+
+		local count = entries.len();
+		for (local i = count - 1; i >= 0; i--) {
+			local entry = entries[i];
+			local idxFromAnchor = (count - 1) - i;
+			local lineY;
+			if (!isTop) {
+				lineY = baseY - fontH - (idxFromAnchor * lineStep);
+				if (lineY < 4) {
+					break;
+				}
+			} else {
+				lineY = baseY + (idxFromAnchor * lineStep);
+				if (lineY + fontH > hud.ch - 4) {
+					break;
+				}
+			}
+			local sz = MeasureLineSize(entry.text, wRef, hRef);
+			local rawX;
+			if (hAlign == "right") {
+				rawX = hud.rightX - sz.w + offX;
+			} else if (hAlign == "center") {
+				rawX = hud.centerX - (sz.w / 2) + offX;
+			} else {
+				rawX = hud.marginX + offX;
+			}
+			local maxX = (hud.cw - sz.w - 4 > 4) ? (hud.cw - sz.w - 4) : 4;
+			local drawX = LN_ClampInt(rawX, 4, maxX);
+			DrawShadowedLine(entry.text, drawX, lineY, entry.kind);
+		}
+	}
+
 	function DrawHUD() {
 		try {
 			local player = Object.Named("Player");
@@ -667,8 +751,68 @@ class LootNotifyOverlay extends IDarkOverlayHandler {
 				return;
 			}
 
-			local displayEntries = st.entries;
-			if (displayEntries.len() == 0 && LN_GetConfigInt("ln_preview", 0) != 0) {
+			local pos = LN_ClampInt(LN_GetConfigInt("ln_position", 0), 0, 6);
+			local maxLines = LN_ClampInt(LN_GetConfigInt("ln_max_lines", 4), 1, 8);
+			local preview = (LN_GetConfigInt("ln_preview", 0) != 0);
+			local offX = LN_ClampInt(LN_GetConfigInt("ln_offset_x", 0), -200, 200);
+			local offY = LN_ClampInt(LN_GetConfigInt("ln_offset_y", 0), -200, 200);
+
+			local wRef = int_ref();
+			local hRef = int_ref();
+
+			if (pos == 6) {
+				local leftEntries = [];
+				local rightEntries = [];
+				foreach (entry in st.entries) {
+					if (entry.kind == "weapon") {
+						leftEntries.append(entry);
+					} else {
+						rightEntries.append(entry);
+					}
+				}
+				leftEntries = SliceTail(leftEntries, maxLines);
+				rightEntries = SliceTail(rightEntries, maxLines);
+
+				if (preview) {
+					if (leftEntries.len() == 0) {
+						leftEntries = [
+							{ text = "+5 Broadhead Arrow", kind = "weapon" }
+						];
+					}
+					if (rightEntries.len() == 0) {
+						rightEntries = [
+							{ text = "+ Goblet (25 Gold)", kind = "loot" },
+							{ text = "+ Healing Potion", kind = "item" }
+						];
+					}
+				}
+				if (leftEntries.len() == 0 && rightEntries.len() == 0) {
+					return;
+				}
+
+				local hud = ComputeHudMetrics();
+				if (hud == null) {
+					return;
+				}
+
+				DarkOverlay.GetStringSize("Ag09:", wRef, hRef);
+				local fontH = hRef.tointeger();
+				if (fontH < 12) {
+					fontH = 14;
+				}
+				local lineStep = fontH + 4;
+
+				if (leftEntries.len() > 0) {
+					DrawEntryStack(leftEntries, hud, 0, fontH, lineStep, offX, offY, wRef, hRef);
+				}
+				if (rightEntries.len() > 0) {
+					DrawEntryStack(rightEntries, hud, 1, fontH, lineStep, -offX, offY, wRef, hRef);
+				}
+				return;
+			}
+
+			local displayEntries = SliceTail(st.entries, maxLines);
+			if (displayEntries.len() == 0 && preview) {
 				displayEntries = [
 					{ text = "+ Goblet (25 Gold)", kind = "loot" },
 					{ text = "+5 Broadhead Arrow", kind = "weapon" }
@@ -683,8 +827,6 @@ class LootNotifyOverlay extends IDarkOverlayHandler {
 				return;
 			}
 
-			local wRef = int_ref();
-			local hRef = int_ref();
 			DarkOverlay.GetStringSize("Ag09:", wRef, hRef);
 			local fontH = hRef.tointeger();
 			if (fontH < 12) {
@@ -692,66 +834,7 @@ class LootNotifyOverlay extends IDarkOverlayHandler {
 			}
 			local lineStep = fontH + 4;
 
-			local pos = LN_ClampInt(LN_GetConfigInt("ln_position", 0), 0, 5);
-			local offX = LN_ClampInt(LN_GetConfigInt("ln_offset_x", 0), -200, 200);
-			local offY = LN_ClampInt(LN_GetConfigInt("ln_offset_y", 0), -200, 200);
-
-			local isTop = (pos >= 3);
-			local hAlign = "left";
-			if (pos == 1 || pos == 5) {
-				hAlign = "right";
-			} else if (pos == 2 || pos == 4) {
-				hAlign = "center";
-			}
-
-			local baseY;
-			if (pos == 0 || pos == 1) {
-				baseY = hud.slotTop - 6 + offY;
-			} else if (pos == 2) {
-				baseY = hud.statusTop - 10 + offY;
-			} else {
-				baseY = hud.topY + offY;
-			}
-
-			if (!isTop) {
-				if (baseY > hud.ch - 4) {
-					baseY = hud.ch - 4;
-				}
-			} else {
-				if (baseY < 4) {
-					baseY = 4;
-				}
-			}
-
-			local count = displayEntries.len();
-			for (local i = count - 1; i >= 0; i--) {
-				local entry = displayEntries[i];
-				local idxFromAnchor = (count - 1) - i;
-				local lineY;
-				if (!isTop) {
-					lineY = baseY - fontH - (idxFromAnchor * lineStep);
-					if (lineY < 4) {
-						break;
-					}
-				} else {
-					lineY = baseY + (idxFromAnchor * lineStep);
-					if (lineY + fontH > hud.ch - 4) {
-						break;
-					}
-				}
-				local sz = MeasureLineSize(entry.text, wRef, hRef);
-				local rawX;
-				if (hAlign == "right") {
-					rawX = hud.rightX - sz.w + offX;
-				} else if (hAlign == "center") {
-					rawX = hud.centerX - (sz.w / 2) + offX;
-				} else {
-					rawX = hud.marginX + offX;
-				}
-				local maxX = (hud.cw - sz.w - 4 > 4) ? (hud.cw - sz.w - 4) : 4;
-				local drawX = LN_ClampInt(rawX, 4, maxX);
-				DrawShadowedLine(entry.text, drawX, lineY, entry.kind);
-			}
+			DrawEntryStack(displayEntries, hud, pos, fontH, lineStep, offX, offY, wRef, hRef);
 		} catch (e) {
 			print("[LootNotify] Error in DrawHUD: " + e);
 		}
