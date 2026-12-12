@@ -14,7 +14,17 @@ g_LootNotifyState <- {
 	initialized = false,
 	lastPlayer = 0,
 	lastSimTime = -1,
+	lastSyncTime = -1,
+	lastHighlightTime = -1,
+	lastConfigTime = -1,
 	suppressUntil = 0,
+	cfgEnabled = true,
+	cfgHudHidden = false,
+	cfgPos = 0,
+	cfgMaxLines = 4,
+	cfgPreview = false,
+	cfgOffX = 0,
+	cfgOffY = 0,
 	inv = {},
 	lastTotalLoot = 0,
 	lastLootNotifyTime = -10000,
@@ -452,9 +462,8 @@ function LN_HandleObjAddedOrUpdated(obj, isCombine, simTime) {
 	}
 }
 
-function LN_SyncInventory(player, simTime) {
+function LN_PollHighlight(simTime) {
 	local st = g_LootNotifyState;
-
 	try {
 		local hlObj = DarkUI.GetHighlightObj();
 		if (typeof hlObj == "integer" && hlObj > 0 && Object.Exists(hlObj)) {
@@ -471,6 +480,10 @@ function LN_SyncInventory(player, simTime) {
 		}
 	} catch (e) {
 	}
+}
+
+function LN_SyncInventory(player, simTime) {
+	local st = g_LootNotifyState;
 
 	local seen = {};
 	try {
@@ -485,19 +498,34 @@ function LN_SyncInventory(player, simTime) {
 				LN_HandleObjAddedOrUpdated(dest, false, simTime);
 			} else {
 				local prev = st.inv[dest];
-				local loot = LN_GetLootInfo(dest);
-				local stack = LN_GetStackInfo(dest);
-				if (loot.gold > prev.gold || loot.gems > prev.gems || loot.art > prev.art || stack.count > prev.count) {
+				local hasLoot = Property.Possessed(dest, "Loot");
+				local gold = hasLoot ? LN_GetLootFieldInt(dest, "Gold") : 0;
+				local gems = hasLoot ? LN_GetLootFieldInt(dest, "Gems") : 0;
+				local art = hasLoot ? LN_GetLootFieldInt(dest, "Art") : 0;
+				local hasStack = Property.Possessed(dest, "StackCount");
+				local stackCount = 1;
+				if (hasStack) {
+					try {
+						local sv = Property.Get(dest, "StackCount");
+						if (sv != null) {
+							stackCount = sv.tointeger();
+						}
+					} catch (e) {
+					}
+				}
+				if (gold > prev.gold || gems > prev.gems || art > prev.art || stackCount > prev.count) {
 					LN_HandleObjAddedOrUpdated(dest, true, simTime);
-				} else if (loot.gold != prev.gold || loot.gems != prev.gems || loot.art != prev.art || stack.count != prev.count) {
-					prev.gold = loot.gold;
-					prev.gems = loot.gems;
-					prev.art = loot.art;
-					prev.special = loot.special;
-					prev.total = loot.total;
-					prev.isLoot = loot.isLoot;
-					prev.count = stack.count;
-					prev.hasStack = stack.hasStack;
+				} else if (gold != prev.gold || gems != prev.gems || art != prev.art || stackCount != prev.count) {
+					local special = hasLoot ? LN_GetLootFieldInt(dest, "Special") : 0;
+					local total = gold + gems + art;
+					prev.gold = gold;
+					prev.gems = gems;
+					prev.art = art;
+					prev.special = special;
+					prev.total = total;
+					prev.isLoot = hasLoot && (total > 0 || special != 0);
+					prev.count = stackCount;
+					prev.hasStack = hasStack;
 				}
 			}
 		}
@@ -505,14 +533,19 @@ function LN_SyncInventory(player, simTime) {
 		print("[LootNotify] Sync error: " + e);
 	}
 
-	local toRemove = [];
-	foreach (objId, _ in st.inv) {
-		if (!(objId in seen)) {
-			toRemove.append(objId);
+	if (seen.len() < st.inv.len()) {
+		local toRemove = null;
+		foreach (objId, _ in st.inv) {
+			if (!(objId in seen)) {
+				if (toRemove == null) toRemove = [];
+				toRemove.append(objId);
+			}
 		}
-	}
-	foreach (objId in toRemove) {
-		delete st.inv[objId];
+		if (toRemove != null) {
+			foreach (objId in toRemove) {
+				delete st.inv[objId];
+			}
+		}
 	}
 
 	local curTotalLoot = LN_GetQuestInt("TOTAL_LOOT");
@@ -714,48 +747,87 @@ class LootNotifyOverlay extends IDarkOverlayHandler {
 
 			local st = g_LootNotifyState;
 			local simTime = Engine.SimTime();
+			local prevSimTime = st.lastSimTime;
 			local reloaded = (
 				!st.initialized ||
 				player != st.lastPlayer ||
-				simTime < st.lastSimTime ||
-				(st.lastSimTime >= 0 && simTime - st.lastSimTime > 5000)
+				simTime < prevSimTime ||
+				(prevSimTime >= 0 && simTime - prevSimTime > 5000)
 			);
 			st.lastPlayer = player;
 			st.lastSimTime = simTime;
 
 			if (reloaded) {
 				st.initialized = true;
+				st.lastSyncTime = -1;
+				st.lastHighlightTime = -1;
+				st.lastConfigTime = -1;
 				LN_SnapshotInventory(player, simTime);
 				st.suppressUntil = (simTime < 1000) ? 1000 : (simTime + 250);
 				return;
 			}
 
-			LN_SyncInventory(player, simTime);
+			if (st.lastConfigTime < 0 || simTime - st.lastConfigTime >= 250) {
+				st.lastConfigTime = simTime;
+				st.cfgEnabled = LN_GetConfigInt("ln_enabled", 1) != 0;
+				st.cfgHudHidden = (
+					(Engine.ConfigIsDefined("inv_enabled") && LN_GetConfigInt("inv_enabled", 1) == 0) ||
+					(LN_GetQuestInt("HideInterface") != 0)
+				);
+				st.cfgPos = LN_ClampInt(LN_GetConfigInt("ln_position", 0), 0, 6);
+				st.cfgMaxLines = LN_ClampInt(LN_GetConfigInt("ln_max_lines", 4), 1, 8);
+				st.cfgPreview = (LN_GetConfigInt("ln_preview", 0) != 0);
+				st.cfgOffX = LN_ClampInt(LN_GetConfigInt("ln_offset_x", 0), -200, 200);
+				st.cfgOffY = LN_ClampInt(LN_GetConfigInt("ln_offset_y", 0), -200, 200);
+			}
 
-			local active = [];
-			foreach (entry in st.entries) {
-				if (entry.expiresAt > simTime) {
-					active.append(entry);
+			if (!st.cfgEnabled) {
+				return;
+			}
+
+			if (simTime > 0 && simTime != prevSimTime) {
+				if (st.lastHighlightTime < 0 || simTime - st.lastHighlightTime >= 100) {
+					st.lastHighlightTime = simTime;
+					LN_PollHighlight(simTime);
+				}
+				if (st.lastSyncTime < 0 || simTime - st.lastSyncTime >= 200) {
+					st.lastSyncTime = simTime;
+					LN_SyncInventory(player, simTime);
 				}
 			}
-			st.entries = active;
 
-			if (LN_GetConfigInt("ln_enabled", 1) == 0) {
+			if (st.entries.len() > 0) {
+				local hasExpired = false;
+				foreach (entry in st.entries) {
+					if (entry.expiresAt <= simTime) {
+						hasExpired = true;
+						break;
+					}
+				}
+				if (hasExpired) {
+					local active = [];
+					foreach (entry in st.entries) {
+						if (entry.expiresAt > simTime) {
+							active.append(entry);
+						}
+					}
+					st.entries = active;
+				}
+			}
+
+			if (st.cfgHudHidden) {
 				return;
 			}
-			local hudHidden = (
-				(Engine.ConfigIsDefined("inv_enabled") && LN_GetConfigInt("inv_enabled", 1) == 0) ||
-				(LN_GetQuestInt("HideInterface") != 0)
-			);
-			if (hudHidden) {
+
+			local pos = st.cfgPos;
+			local maxLines = st.cfgMaxLines;
+			local preview = st.cfgPreview;
+			if (st.entries.len() == 0 && !preview) {
 				return;
 			}
 
-			local pos = LN_ClampInt(LN_GetConfigInt("ln_position", 0), 0, 6);
-			local maxLines = LN_ClampInt(LN_GetConfigInt("ln_max_lines", 4), 1, 8);
-			local preview = (LN_GetConfigInt("ln_preview", 0) != 0);
-			local offX = LN_ClampInt(LN_GetConfigInt("ln_offset_x", 0), -200, 200);
-			local offY = LN_ClampInt(LN_GetConfigInt("ln_offset_y", 0), -200, 200);
+			local offX = st.cfgOffX;
+			local offY = st.cfgOffY;
 
 			local wRef = int_ref();
 			local hRef = int_ref();
